@@ -8,18 +8,35 @@ import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.ProtocolException;
 import java.net.URL;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class NewBingGoGoServer extends NanoWSD {
+    private static final Set<String> ALLOWED_PROXY_HOSTS = Set.of(
+            "www.bing.com",
+            "sydney.bing.com"
+    );
+
+    private static final int RATE_LIMIT_MAX_REQUESTS = 60;
+    private static final long RATE_LIMIT_WINDOW_MS = 60_000;
+    private final ConcurrentHashMap<String, RateLimitEntry> rateLimitMap = new ConcurrentHashMap<>();
+
+    private static String authToken = null;
+
     ScheduledExecutorService scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
+
     public static void main(String[] args) {
         if(args.length<1){
             System.err.print("需要指定运行端口号！");
             return;
+        }
+        authToken = System.getenv("AUTH_TOKEN");
+        if (authToken != null && authToken.isBlank()) {
+            authToken = null;
         }
         try{
             int porint = Integer.parseInt(args[0]);
@@ -31,6 +48,7 @@ public class NewBingGoGoServer extends NanoWSD {
     }
     public NewBingGoGoServer(int port) {
         super(port);
+        scheduledExecutorService.scheduleAtFixedRate(this::cleanupRateLimitMap, 5, 5, TimeUnit.MINUTES);
     }
 
     @Override
@@ -38,7 +56,14 @@ public class NewBingGoGoServer extends NanoWSD {
         if(!isUser(session)){
             return getReturnError("请求头无user-agent参数，拒绝请求！");
         }
-        String ip = new Date()+":"+getIp(session);
+        if(!isAuthenticated(session)){
+            return getReturnError("认证失败，缺少有效的auth_token参数！");
+        }
+        String clientIp = getIp(session);
+        if(!checkRateLimit(clientIp)){
+            return getReturnError("请求过于频繁，请稍后再试！");
+        }
+        String ip = new Date()+":"+clientIp;
         String url = session.getUri();
         if(url.equals("/turing/conversation/create")){//创建聊天
             System.out.println(ip+":请求创建聊天");
@@ -77,6 +102,13 @@ public class NewBingGoGoServer extends NanoWSD {
         if(!isUser(handshake)){
             return getReturnErrorWebSocket(handshake,"请求头无user-agent参数，拒绝请求！");
         }
+        if(!isAuthenticated(handshake)){
+            return getReturnErrorWebSocket(handshake,"认证失败，缺少有效的auth_token参数！");
+        }
+        String clientIp = getIp(handshake);
+        if(!checkRateLimit(clientIp)){
+            return getReturnErrorWebSocket(handshake,"请求过于频繁，请稍后再试！");
+        }
         String ip = new Date()+":"+getIp(handshake);
         String url = handshake.getUri();
         if(url.equals("/sydney/ChatHub")){
@@ -113,7 +145,11 @@ public class NewBingGoGoServer extends NanoWSD {
         try {
             url = new URL(stringUrl);
         } catch (MalformedURLException e) {
-            return getReturnError(e);
+            return getReturnError("请求URL格式错误！");
+        }
+
+        if (!ALLOWED_PROXY_HOSTS.contains(url.getHost())) {
+            return getReturnError("禁止访问的目标地址！");
         }
 
         HttpURLConnection urlConnection;
@@ -158,7 +194,7 @@ public class NewBingGoGoServer extends NanoWSD {
         //获取请求状态代码
         if(code!=200){
             urlConnection.disconnect();
-            return getReturnError("此魔法链接服务器请求被bing拒绝！请稍后再试。错误代码:"+code,null,false);
+            return getReturnError("此魔法链接服务器请求被bing拒绝！请稍后再试。错误代码:"+code);
         }
 
         //将数据全部读取然后关闭流和链接
@@ -170,7 +206,7 @@ public class NewBingGoGoServer extends NanoWSD {
             }
         }catch (FileNotFoundException e){
             urlConnection.disconnect();
-            return getReturnError("此魔法链接服务器无法正常工作，请求被bing拒绝！",e,false);
+            return getReturnError("此魔法链接服务器无法正常工作，请求被bing拒绝！");
         }catch (IOException e) {
             urlConnection.disconnect();
             return getReturnError(e);
@@ -208,27 +244,22 @@ public class NewBingGoGoServer extends NanoWSD {
         };
     }
 
-    /**
-     * 获取返回的错误
-     * */
     public static NanoHTTPD.Response getReturnError(Throwable error){
-        return getReturnError("服务器内部发生未知错误!",error,true);
+        System.err.println("服务器内部发生未知错误: " + error);
+        if (error != null) {
+            error.printStackTrace();
+        }
+        return getReturnError("服务器内部发生未知错误!");
     }
     public static NanoHTTPD.Response getReturnError(String error){
-        return getReturnError(error,null,true);
+        return getReturnError(error,null);
     }
-    /**
-     * @param all 是否全部打印
-     * */
-    public static NanoHTTPD.Response getReturnError(String message,Throwable error,boolean all){
-        String r;
-        if (error==null){
-            r = "{\"result\":{\"value\":\"error\",\"message\":\""+escapeJsonString(message)+"\"}}";
-        }else if(all){
-            r = "{\"result\":{\"value\":\"error\",\"message\":\""+escapeJsonString(message+"详情:"+printErrorToString(error))+"\"}}";
-        }else {
-            r = "{\"result\":{\"value\":\"error\",\"message\":\""+escapeJsonString(message+"详情:"+error)+"\"}}";
+    public static NanoHTTPD.Response getReturnError(String message,Throwable error){
+        if (error != null) {
+            System.err.println(message + " 详情: " + error);
+            error.printStackTrace();
         }
+        String r = "{\"result\":{\"value\":\"error\",\"message\":\""+escapeJsonString(message)+"\"}}";
         return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,"application/json",r);
     }
 
@@ -243,10 +274,46 @@ public class NewBingGoGoServer extends NanoWSD {
                 .replace("\t","\\t")
                 .replace("\"","\\\"");
     }
-    public static String printErrorToString(Throwable t) {
-        StringWriter sw = new StringWriter();
-        t.printStackTrace(new PrintWriter(sw, true));
-        return  sw.getBuffer().toString();
+    public static boolean isAuthenticated(IHTTPSession session) {
+        if (authToken == null) {
+            return true;
+        }
+        String queryString = session.getQueryParameterString();
+        if (queryString != null) {
+            for (String param : queryString.split("&")) {
+                String[] kv = param.split("=", 2);
+                if (kv.length == 2 && "auth_token".equals(kv[0]) && authToken.equals(kv[1])) {
+                    return true;
+                }
+            }
+        }
+        String headerToken = session.getHeaders().get("x-auth-token");
+        return authToken.equals(headerToken);
+    }
+
+    private boolean checkRateLimit(String ip) {
+        long now = System.currentTimeMillis();
+        RateLimitEntry entry = rateLimitMap.computeIfAbsent(ip, k -> new RateLimitEntry(now));
+        synchronized (entry) {
+            if (now - entry.windowStart > RATE_LIMIT_WINDOW_MS) {
+                entry.windowStart = now;
+                entry.count.set(0);
+            }
+            return entry.count.incrementAndGet() <= RATE_LIMIT_MAX_REQUESTS;
+        }
+    }
+
+    private void cleanupRateLimitMap() {
+        long now = System.currentTimeMillis();
+        rateLimitMap.entrySet().removeIf(e -> now - e.getValue().windowStart > RATE_LIMIT_WINDOW_MS * 2);
+    }
+
+    private static class RateLimitEntry {
+        volatile long windowStart;
+        final AtomicInteger count = new AtomicInteger(0);
+        RateLimitEntry(long windowStart) {
+            this.windowStart = windowStart;
+        }
     }
 
 }

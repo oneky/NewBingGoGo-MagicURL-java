@@ -49,9 +49,10 @@ public class NewBingGoGoClientWebSocket extends WebSocketClient {
 
     @Override
     public void onError(Exception ex) {
+        System.err.println("魔法服务器连接到bing聊天时发生错误: " + ex);
         close();
         try {
-            String errorMessage = "{\"type\": 2,\"result\":{\"value\":\"Error\",\"message\":\"魔法服务器连接到bing聊天时发生错误"+ex+"\"}}";
+            String errorMessage = "{\"type\": 2,\"result\":{\"value\":\"Error\",\"message\":\"魔法服务器连接到bing聊天时发生错误，请稍后重试。\"}}";
             newBingGoGoServerWebSocket.send(errorMessage);
             newBingGoGoServerWebSocket.close(NanoWSD.WebSocketFrame.CloseCode.NormalClosure,"error",false);
         } catch (IOException e) {

@@ -2,6 +2,8 @@ package cn.jja8.newbinggogo;
 
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoWSD;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -15,17 +17,21 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 
 public class NewBingGoGoServer extends NanoWSD {
+    private static final Logger LOG = LoggerFactory.getLogger(NewBingGoGoServer.class);
     ScheduledExecutorService scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
     public static void main(String[] args) {
         if(args.length<1){
+            LOG.error("需要指定运行端口号！");
             System.err.print("需要指定运行端口号！");
             return;
         }
         try{
             int porint = Integer.parseInt(args[0]);
+            LOG.info("程序已在{}端口上启动.", porint);
             System.out.println("程序已在"+porint+"端口上启动.");
             new NewBingGoGoServer(porint).start(5000,false);
         }catch(Throwable s){
+            LOG.error("Server failed to start", s);
             s.printStackTrace();
         }
     }
@@ -138,7 +144,11 @@ public class NewBingGoGoServer extends NanoWSD {
         String[] b = {"cookie","user-agent","accept","accept-language"};
         for (String s : b) {
             String v = header.get(s);
-            urlConnection.addRequestProperty(s,v);
+            if (v != null) {
+                urlConnection.addRequestProperty(s, v);
+            } else {
+                LOG.debug("Header '{}' not present in request, skipping", s);
+            }
         }
         //添加指定的头部信息
         addHeaders.forEach(urlConnection::addRequestProperty);
@@ -163,10 +173,27 @@ public class NewBingGoGoServer extends NanoWSD {
 
         //将数据全部读取然后关闭流和链接
         int len = urlConnection.getContentLength();
+        if (len < 0) {
+            LOG.warn("Response Content-Length not available for URL: {}", stringUrl);
+            len = 0;
+        }
         ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream(Math.max(len, 0));
         try(InputStream inputStream = urlConnection.getInputStream()){
-            for (int i = 0; i < len; i++) {
-                byteArrayOutputStream.write(inputStream.read());
+            if (len > 0) {
+                for (int i = 0; i < len; i++) {
+                    int b1 = inputStream.read();
+                    if (b1 == -1) {
+                        LOG.warn("Stream ended prematurely at byte {} of {} for URL: {}", i, len, stringUrl);
+                        break;
+                    }
+                    byteArrayOutputStream.write(b1);
+                }
+            } else {
+                byte[] buffer = new byte[4096];
+                int bytesRead;
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    byteArrayOutputStream.write(buffer, 0, bytesRead);
+                }
             }
         }catch (FileNotFoundException e){
             urlConnection.disconnect();
@@ -195,7 +222,9 @@ public class NewBingGoGoServer extends NanoWSD {
                 try{
                     this.send(errorMessage);
                     this.close(NanoWSD.WebSocketFrame.CloseCode.NormalClosure,"error",false);
-                } catch (IOException ignored) {}
+                } catch (IOException e) {
+                    LOG.warn("Failed to send error WebSocket message or close connection: {}", error, e);
+                }
             }
             @Override
             protected void onClose(WebSocketFrame.CloseCode code, String reason, boolean initiatedByRemote) {}
@@ -204,7 +233,9 @@ public class NewBingGoGoServer extends NanoWSD {
             @Override
             protected void onPong(WebSocketFrame pong) {}
             @Override
-            protected void onException(IOException exception) {}
+            protected void onException(IOException exception) {
+                LOG.error("Error WebSocket encountered exception", exception);
+            }
         };
     }
 

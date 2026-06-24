@@ -2,6 +2,8 @@ package cn.jja8.newbinggogo;
 
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoWSD;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.URI;
@@ -12,6 +14,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 public class NewBingGoGoServerWebSocket extends NanoWSD.WebSocket {
+    private static final Logger LOG = LoggerFactory.getLogger(NewBingGoGoServerWebSocket.class);
     NewBingGoGoClientWebSocket newBingGoGoClientWebSocket;
     LinkedList<String> messList = new LinkedList<>();
     ScheduledExecutorService scheduledExecutorService;
@@ -39,6 +42,7 @@ public class NewBingGoGoServerWebSocket extends NanoWSD.WebSocket {
             try {
                 ping(new byte[1]);
             } catch (IOException e) {
+                LOG.warn("Ping failed, cancelling keep-alive task", e);
                 task.cancel(false);
             }
         },2,2, TimeUnit.SECONDS);
@@ -61,11 +65,11 @@ public class NewBingGoGoServerWebSocket extends NanoWSD.WebSocket {
 
     @Override
     protected void onPong(NanoWSD.WebSocketFrame pong) {
-
     }
 
     @Override
     protected void onException(IOException exception) {
+        LOG.error("Server WebSocket exception, closing client connection", exception);
         newBingGoGoClientWebSocket.close();
     }
 }

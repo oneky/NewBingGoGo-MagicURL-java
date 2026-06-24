@@ -1,0 +1,10 @@
+.git
+.gradle
+.idea
+.vscode
+build
+bin
+*.md
+.gitignore
+.gitpod.yml
+.replit

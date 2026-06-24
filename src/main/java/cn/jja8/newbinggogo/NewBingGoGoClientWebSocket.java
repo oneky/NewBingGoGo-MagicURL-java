@@ -1,5 +1,6 @@
 package cn.jja8.newbinggogo;
 
+import cn.jja8.newbinggogo.util.ResponseBuilder;
 import fi.iki.elonen.NanoWSD;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
@@ -50,13 +51,7 @@ public class NewBingGoGoClientWebSocket extends WebSocketClient {
     @Override
     public void onError(Exception ex) {
         close();
-        try {
-            String errorMessage = "{\"type\": 2,\"result\":{\"value\":\"Error\",\"message\":\"魔法服务器连接到bing聊天时发生错误"+ex+"\"}}";
-            newBingGoGoServerWebSocket.send(errorMessage);
-            newBingGoGoServerWebSocket.close(NanoWSD.WebSocketFrame.CloseCode.NormalClosure,"error",false);
-        } catch (IOException e) {
-
-        }
-
+        ResponseBuilder.sendWebSocketErrorAndClose(newBingGoGoServerWebSocket,
+                "魔法服务器连接到bing聊天时发生错误" + ex);
     }
 }
